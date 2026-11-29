@@ -98,6 +98,7 @@ docker compose down -v       # 连同账本数据一并清空
 - **数据持久化**：账本放在命名卷 `ledger-data`，映射到容器 `/app/data`（内含 `finance.db`），容器重建后数据仍在；不配置卷则重启会丢数据。
 - **密钥**：在项目根目录 `.env` 中设置 `DASHSCOPE_API_KEY`，Compose 自动读取；文件不存在时以本地规则模式启动，不会报错。
 - 构建时可覆盖时区：`docker build --build-arg TZ=Asia/Shanghai -t ledger-workbench .`。
+- 受限网络（需代理 / pip 源慢）时可选构建参数，默认行为与普通网络一致：`docker build --build-arg BUILD_PROXY=http://host.docker.internal:51773 --build-arg PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple -t ledger-workbench .`（端口按实际代理调整）。
 
 也可直接使用 Docker：
 

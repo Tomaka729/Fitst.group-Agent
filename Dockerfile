@@ -13,13 +13,23 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     BACKEND_USE_CHAT=1 \
     BACKEND_USE_OCR=1
 
+# Optional build-time proxy: host-local proxy addresses such as 127.0.0.1 are
+# not reachable from the build container. Pass --build-arg BUILD_PROXY=http://host.docker.internal:51773
+# when the host requires a proxy. With no build arg the proxy is cleared, which
+# is the correct default for a normal network.
+ARG BUILD_PROXY=
+ENV http_proxy=${BUILD_PROXY} https_proxy=${BUILD_PROXY} \
+    HTTP_PROXY=${BUILD_PROXY} HTTPS_PROXY=${BUILD_PROXY}
+
+# Optional pip mirror. Default is the official index; pass e.g.
+# --build-arg PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple to speed up builds.
+ARG PIP_INDEX_URL=https://pypi.org/simple
+
 # tzdata for logs, g++ for the pybind11 C++ statistics extension.
-# Host proxy variables are unset: a host-local proxy address is not reachable
-# from inside a build container and would break package installation.
-RUN env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy \
-        apt-get update \
-    && env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy \
-        apt-get install -y --no-install-recommends tzdata g++ \
+# Use a Debian mirror that is reachable both with and without a build proxy.
+RUN sed -i 's|http://deb.debian.org|https://mirrors.aliyun.com|g; s|http://security.debian.org|https://mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends tzdata g++ \
     && ln -snf "/usr/share/zoneinfo/${TZ}" /etc/localtime \
     && echo "${TZ}" > /etc/timezone \
     && rm -rf /var/lib/apt/lists/*
@@ -29,9 +39,11 @@ WORKDIR /app
 # Dependency layer + C++ extension. Build the extension before copying app code
 # so it stays cached when only Python files change.
 COPY requirements.txt pyproject.toml setup.py statistics.cpp ./
-RUN env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy \
-        python -m pip install --no-cache-dir -r requirements.txt \
+RUN python -m pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" -r requirements.txt \
     && python setup.py build_ext --inplace
+
+# Proxy is only needed at build time; do not bake it into the final image.
+ENV http_proxy= https_proxy= HTTP_PROXY= HTTPS_PROXY=
 
 # Application modules: frontend, adapter, deterministic demo data,
 # SQLite layer, backend services and the OCR/ASR module.
