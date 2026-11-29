@@ -208,6 +208,7 @@ USE_BACKEND_CHAT = False
 ├── app.py                              # NiceGUI 界面、导航、聊天、筛选和 ECharts 图表
 ├── demo_data.py                        # 演示账目数据与统计计算
 ├── backend.py                          # 后端地址、请求格式、响应解析模板
+├── schema.sql                          # [新增] 数据库建表语句
 ├── requirements.txt                    # Python 依赖
 ├── Dockerfile                          # Docker 镜像定义
 ├── docker-compose.yml                  # Docker Compose 启动配置
