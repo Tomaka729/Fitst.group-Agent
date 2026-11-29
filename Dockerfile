@@ -18,7 +18,9 @@ WORKDIR /app
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt
 
-COPY app.py demo_data.py backend.py schema.sql ./
+COPY app.py demo_data.py backend.py ./
+COPY fastapi_backend/schema.sql ./
+COPY fastapi_backend/db_init.py ./ 
 
 RUN useradd --create-home --uid 10001 appuser
 USER appuser
