@@ -188,14 +188,15 @@ POST {BASE_URL}/ocr/confirm        Body: {"item","money","category","date"}
 │   ├── main.py               # 全部 REST 接口、本地规则解析与计算
 │   ├── repository.py         # SQLite 持久化层（records ↔ transactions 表）
 │   ├── llm_service.py        # 通义千问结构化解析（需 DASHSCOPE_API_KEY）
-│   ├── category/validation/duplicate/response_service.py
+│   ├── category_service.py / validation_service.py     # 类别归一与金额/日期校验
+│   ├── duplicate_service.py / response_service.py      # 查重与统一响应
 │   ├── API.md / openapi.json # 接口文档
 │   └── .env.example          # 密钥模板
 ├── OCR/ocr.py                # 小票识别 / 语音转写模块（已挂到 HTTP 接口）
 ├── database_manager.py       # SQLite 账本、NL2SQL 拦截、预算预警、C++ 聚合入口
 ├── db_init.py                # 建表工具；默认空账本，--with-demo 才插入旧演示记录
 ├── test_db.py / test_stats.py / statistics.cpp / setup.py
-├── expense_demo/demo_data/   # 早期 Streamlit 版静态演示素材 + 使用说明
+├── expense_demo/demo_data/   # 早期演示素材（CSV/小票/语音）+ import_demo_csv.py 导入脚本 + 使用说明
 ├── README.md
 └── 项目文档.md                # 方案设计 / 问题与解决 / 未完成部分
 ```
