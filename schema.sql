@@ -1,0 +1,9 @@
+CREATE TABLE IF NOT EXISTS records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    amount REAL NOT NULL,
+    category VARCHAR(50) NOT NULL,
+    merchant VARCHAR(100),
+    description TEXT,
+    record_date DATETIME NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
