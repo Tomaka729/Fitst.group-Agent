@@ -105,6 +105,29 @@ docker build --build-arg TZ=Asia/Shanghai -t ledger-workbench .
 
 当前数据在内存中生成，容器重启后会恢复演示数据，不需要额外挂载数据卷。
 
+### 💾 数据库持久化与 Docker 部署
+
+在上面的 Docker 构建过程中，为了支持真实的记账业务，我们引入了 SQLite 数据库作为数据存储层。使用 Docker 部署时，请注意以下关于数据库持久化的配置：
+
+#### 1. 容器内环境配置
+- 构建镜像时，`schema.sql`（建表语句）已经被打包进容器中。
+- 应用启动时，后端服务（`backend.py`）会自动检测并执行 `schema.sql` 来初始化数据表。
+
+#### 2. 数据持久化 (Volume)
+**请注意**：Docker 容器是无状态的。如果不配置数据卷，每次重启或删除容器，您记录的账单数据将**全部丢失**并重置为演示状态。
+为此，Dockerfile 中已声明了 `/app/data` 目录作为挂载点。使用 `docker compose` 或 `docker run` 启动时，请务必挂载该目录。
+
+**使用 Docker Compose（推荐）：**
+在 `docker-compose.yml` 中，已配置了本地目录挂载：
+```yaml
+services:
+  ledger-app:
+    build: .
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/app/data  # 将宿主机的 ./data 目录挂载到容器的 /app/data
+
 ## GitHub Actions 自动构建镜像
 
 仓库包含 [.github/workflows/docker-publish.yml](.github/workflows/docker-publish.yml)。推送到 `main` 或 `master` 分支、创建 `v*` 标签，或手动运行工作流时，会自动构建并发布多架构 Docker 镜像到 GitHub Container Registry：
