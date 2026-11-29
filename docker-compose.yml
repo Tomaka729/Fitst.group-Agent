@@ -1,0 +1,20 @@
+services:
+  ledger-workbench:
+    build: .
+    image: ledger-workbench:latest
+    ports:
+      - "8080:8080"   # NiceGUI 工作台
+      - "8001:8001"   # FastAPI / OCR / ASR 接口
+    environment:
+      # Docker Compose 会自动读取项目根目录的 .env 做变量替换；
+      # 文件不存在时该值为空，服务仍以本地规则模式正常启动。
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      BACKEND_USE_STATS: "1"
+      BACKEND_USE_CHAT: "1"
+      BACKEND_USE_OCR: "1"
+    volumes:
+      - ledger-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  ledger-data:

@@ -4,14 +4,32 @@
 
 - 项目名称：个人记账与消费分析 AI 助手
 - 后端框架：FastAPI
-- Python 版本：3.12
-- 后端大语言模型：通义千问 Qwen-Plus
+- Python 版本：3.12（推荐）
+- 后端大语言模型：通义千问 Qwen-Plus（可选）
 - 后端端口：8001
 - 本地接口地址：http://127.0.0.1:8001
 - Swagger 文档：http://127.0.0.1:8001/docs
 - OpenAPI 文档：http://127.0.0.1:8001/openapi.json
-- 当前账单存储：内存存储（重启后数据会清空）
-- OCR/ASR 识别：由 NiceGUI 前端侧调用小组 OCR/ASR 模块；本 FastAPI 后端不提供图片或音频识别接口
+- 账单存储：SQLite `finance.db`，通过 `repository.py` 访问；路径可用 `FINANCE_DB_PATH` 覆盖
+- 统计聚合：优先调用 pybind11 C++ 扩展 `cpp_stats`，未编译时自动回退纯 Python
+- OCR/ASR：`OCR/ocr.py` 已挂到本后端的 `/ocr/recognize` 与 `/ocr/transcribe` 接口
+
+### 启动方式
+
+```bash
+python -m pip install -r requirements.txt
+python setup.py build_ext --inplace       # 可选：C++ 统计扩展
+cd fastapi_backend
+uvicorn main:app --host 127.0.0.1 --port 8001
+```
+
+一键启动前后端双进程（推荐）：`python run_all.py`；容器内由 `run_all.py` 自动启动。
+
+密钥可选：不配置 `DASHSCOPE_API_KEY` 时，基础 CRUD、统计、`/query`、`/api/stats` 完全离线可用；`/llm/recognize` 与 `/llm/query` 自动降级为 `source=local-rule` 的本地规则解析（**不调用 AI**）；OCR/ASR 接口返回 `NO_KEY` 结构化错误。只有在**已配置 Key 但云服务调用失败**时才返回 502。
+
+### 前端统计契约接口
+
+`GET /api/stats?period=month&anchor=2026-11-21` 返回与前端 `demo_data.get_stats()` 一致的字段（`range_label`、`total`、`count`、`average`、`categories`、`trend_labels`、`trend`、`previous_trend` 等），供 NiceGUI 分析台直接渲染。前端通过 `BACKEND_USE_STATS=1` 启用。
 
 ## 2. 接口返回规范
 
@@ -21,18 +39,20 @@
 - `message`：操作结果提示
 - `data`：业务数据
 
-为兼容原有接口，部分接口仍保留 `record`、`bill`、`answer`、`detail` 等字段。
+为兼容原有接口，部分接口仍保留 `record`、`bill`、`answer`、`detail`、`source` 等字段。OCR 草稿接口使用 `ok` / `error` 字段。
 
 ## 3. HTTP 状态码说明
 
 | 状态码 | 含义 |
 |---|---|
-| 200 | 请求正常处理 |
+| 200 | 请求正常处理（含 OCR 无 Key 的结构化降级） |
 | 400 | 消费数据不合法 |
 | 404 | 资源不存在 |
 | 409 | 发现疑似重复账单 |
 | 422 | 请求参数校验失败 |
-| 502 | 大模型等云服务调用异常 |
+| 502 | 已配置 Key 但大模型服务调用异常 |
+| 413 | 上传文件超过限制（图片 8MB / 音频 20MB） |
+| 503 | OCR 模块未随部署提供 |
 | 500 | 服务器内部错误 |
 
 ## 4. 基础账单接口
@@ -40,12 +60,12 @@
 | 请求方式 | 接口路径 | 功能 |
 |---|---|---|
 | GET | `/` | 后端首页 |
-| POST | `/add` | 添加普通账单 |
+| POST | `/add` | 添加普通账单（写入 SQLite） |
 | GET | `/records` | 获取账单列表 |
 | PUT | `/records/{record_id}` | 修改账单 |
 | DELETE | `/records/{record_id}` | 删除账单 |
-| POST | `/add/text` | 基础文本记账 |
-| POST | `/query` | 基础消费查询 |
+| POST | `/add/text` | 基础文本记账（本地规则，无需 AI） |
+| POST | `/query` | 基础消费查询（本地规则，无需 AI） |
 
 ### 4.1 普通账单新增
 
@@ -62,22 +82,36 @@
 }
 ```
 
-可通过 `force=true` 查询参数，在确认疑似重复后强制继续保存。
+可选查询参数：
 
-## 5. OCR/ASR 前端识别与账单确认
+- `expense_date=2026-11-28`：指定消费日期，查重与入库使用同一日期。
+- `category_override=餐饮`：覆盖自动分类结果。
+- `force=true`：确认疑似重复后强制继续保存。
 
-### 5.1 识别职责
+## 5. OCR/ASR 识别与账单确认
 
-当前约定的调用流程：
+完整流程已经闭环：前端上传 → 后端调用 OCR/ASR 模块 → 返回草稿 → 前端弹窗可修正 → 用户确认 → `/ocr/confirm` 写入 SQLite。
 
-1. NiceGUI 前端侧调用队友提供的 OCR 图片识别函数或 ASR 语音识别函数。
-2. 前端展示识别结果，允许用户检查和修改项目、金额、类别、日期。
-3. 用户确认后，前端将统一格式的账单数据提交给本 FastAPI 后端的 `POST /ocr/confirm`。
-4. 后端执行金额校验、日期校验、重复账单检测，并保存确认后的账单。
+### 5.1 识别接口
 
-OCR/ASR 的模型调用、图片上传和音频上传不由本 FastAPI 后端负责。本版本不提供 `POST /ocr/recognize` 或 ASR 识别接口。
+| 请求方式 | 接口路径 | 上传方式 | 功能 |
+|---|---|---|---|
+| POST | `/ocr/recognize` | multipart `file=<图片>` | 小票 / 支付截图识别 |
+| POST | `/ocr/transcribe` | multipart `file=<音频>` | 语音转写并结构化 |
 
-注意：如果 OCR/ASR 模块需要 API 密钥，应由运行 NiceGUI 的服务端安全保存，不要把密钥暴露在浏览器端。
+草稿返回示例（无 Key 时）：
+
+```json
+{
+  "ok": false,
+  "source": "image",
+  "error": {"code": "NO_KEY", "message": "服务端未配置有效的 DASHSCOPE_API_KEY"}
+}
+```
+
+有 Key 时的成功草稿字段：`amount`、`occurred_on`、`category`、`merchant`、`note`、`confidence`、`raw`。金额支持 `¥1,028.50元` 这类字符串并归一为正数；类别统一归一化到八类标准体系；浏览器 MIME（如 `image/jpg`、`audio/mp3`）在上传前自动标准化。模型配置见 `OCR/.env.example`（`qwen3-vl-plus` / `qwen3-asr-flash` / `qwen-plus`）。
+
+注意：密钥只保存在服务端，不暴露给浏览器。
 
 ### 5.2 账单确认与保存
 
@@ -102,115 +136,64 @@ OCR/ASR 的模型调用、图片上传和音频上传不由本 FastAPI 后端负
 |---|---|---|
 | `item` | string | 消费项目或商家及消费说明 |
 | `money` | number | 最终确认的消费金额，必须大于 0 |
-| `category` | string | 消费类别 |
-| `date` | string | ISO 日期，格式为 `YYYY-MM-DD` |
+| `category` | string | 消费类别，自动归一化到八类标准体系 |
+| `date` | string | ISO 日期，格式为 `YYYY-MM-DD`，不能晚于今天 |
 
-可选查询参数：
+可选查询参数：`force=false`（默认，重复时 409）/ `force=true`（强制保存）。前端确认框命中 409 后会自动勾选「仍要保存」，再次点击即可强制入库。`/add` 与 `/add/text` 也支持同名 `force` 参数。
 
-- `force=false`：默认值。发现疑似重复账单时返回 409。
-- `force=true`：用户确认仍要保存时，允许继续保存。
-
-此接口既可接收 OCR/ASR 前端识别后经用户确认的数据，也可接收其他需要人工确认的账单数据。
-
-## 6. LLM 智能记账与查账接口
+## 6. 智能记账与查账接口
 
 ### 6.1 自然语言智能记账
 
 - 请求方式：POST
 - 接口路径：`/llm/recognize`
 - Content-Type：`application/json`
-- 使用模型：通义千问 Qwen-Plus
+- 使用模型：通义千问 Qwen-Plus（配置 Key 时）
 
-请求示例：
+请求示例：`{"text": "昨天打车花了三十二块钱"}`
 
-```json
-{
-  "text": "昨天打车花了三十二块钱"
-}
-```
+- 有 Key：模型提取项目、金额、类别、日期，只返回草稿，不直接入库。
+- 无 Key：返回 `source=local-rule` 的本地规则解析结果（支持「午饭 25，和同事 AA」这类裸数字话术），同样不入库。
+- 用户确认后再调用 `/add` 或 `/ocr/confirm` 入库。
 
-功能说明：
-
-- 自动理解自然语言消费描述。
-- 自动提取消费项目、金额和日期。
-- 自动识别消费类别。
-- 返回识别结果供用户确认。
-- 识别成功后不会直接保存账单。
-- 用户确认后，再调用相应账单保存/确认接口。
-
-### 6.2 自然语言智能查账
+### 6.2 自然语言查账
 
 - 请求方式：POST
 - 接口路径：`/llm/query`
 - Content-Type：`application/json`
 
-请求示例：
-
-```json
-{
-  "text": "这个月交通消费了多少钱"
-}
-```
+请求示例：`{"text": "这个月交通消费了多少钱"}`
 
 功能说明：
 
-- 自动理解用户的查询意图。
-- 自动提取时间范围和消费类别。
-- 根据当前账单数据进行统计计算。
-- 支持消费总额、消费次数、平均消费、消费金额最高的类别等查询。
-- 返回统计结果和自然语言回答。
-- 不依赖大模型直接编造消费金额。
+- 有 Key：模型只输出结构化条件（`start_date`、`end_date`、`category`、`metric`），**金额、笔数、排行全部由本地计算**，模型不碰数字。
+- 无 Key：用本地规则解析时间范围、口语类别别名与 total/count/average/top_category 四种口径，响应带 `source=local-rule`。
+- 支持「我上个月吃饭花了多少？」「这个月哪类花得最多？」等示例问法。
+- 返回 `query`、`count`、`result`、`answer`。
 
 ### 6.3 异常处理
 
-- 空白输入校验。
-- 大模型连接异常处理。
-- API 调用超时处理。
-- API 密钥认证异常处理。
-- API 调用频率限制处理。
-- JSON 解析异常处理。
+空白输入校验、连接异常、超时、密钥错误、频率限制、JSON 解析异常均有友好文案；**仅当配置了 Key 且调用失败**才返回 502。无 Key 场景不会产生任何外部请求。
 
 ## 7. 消费统计接口
 
 | 请求方式 | 接口路径 | 功能 |
 |---|---|---|
+| GET | `/api/stats` | 前端工作台契约统计（日/周/月/年，含环比） |
 | GET | `/statistics` | 消费总体统计 |
 | GET | `/statistics/category` | 按消费类别统计 |
 | GET | `/statistics/time` | 按时间统计 |
 
-### 7.1 消费总体统计
+`/api/stats` 参数：`period=day|week|month|year`、`anchor=YYYY-MM-DD`（可选）。分类聚合走 `database_manager.sum_by_category()`，C++ 扩展已编译时由 pybind11 计算。
 
-返回消费总额和账单数量。
+标准八类：餐饮、交通、购物、娱乐、学习、医疗、生活、其他。类别、别名与配色集中在根目录 `categories.py`，OCR、前端确认框、后端入库与统计共用同一份定义。
 
-### 7.2 按消费类别统计
-
-统计不同消费类别的累计金额。项目约定的八种标准类别为：
-
-- 餐饮
-- 交通
-- 学习
-- 医疗
-- 购物
-- 娱乐
-- 生活
-- 其他
-
-### 7.3 按时间统计
-
-返回字段：
-
-| 字段 | 说明 |
-|---|---|
-| `today` | 当天消费金额 |
-| `week` | 本周消费金额 |
-| `month` | 本月消费金额 |
-
-所有统计均根据当前后端账单数据计算。当前版本使用内存存储，SQLite 持久化接入尚未完成。
+`/statistics/time` 返回 `today`、`week`、`month`。所有统计都基于 SQLite 中已确认的账单，重启后数据保留。
 
 ## 8. 当前版本边界与后续整合
 
-- 本后端保留账单确认、校验、重复检测、账单管理、LLM 智能记账、智能查账和统计功能。
-- OCR/ASR 识别由 NiceGUI 前端侧调用小组模块，本后端只接收用户确认后的结构化账单。
-- 本后端不提供图片识别或语音识别接口。
-- 当前账单使用内存存储，服务重启后数据会清空。
-- SQLite 数据库接入、前后端联合测试和 Docker 部署仍需后续完成。
+- 账单、统计、查账、OCR/ASR 识别链路已在同一后端闭环，并由 `run_all.py` / Docker 一键启动。
+- 无 Key 时全部功能可用（OCR/ASR 给出明确降级提示），真实 AI 解析质量需在配置 Key 后单独验证。
+- 类别体系已统一到 `categories.py` 的八类标准；未知标签与 `教育/居住` 等别名在写入、OCR 输出和查询时均归一化。
+- 默认统计时间粒度来自账单入库日期；未显式提供时分时按 12:00 归入时段桶。
+- 应用无鉴权，不要直接暴露到公网。

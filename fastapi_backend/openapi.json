@@ -35,6 +35,38 @@
               "default": false,
               "title": "Force"
             }
+          },
+          {
+            "name": "expense_date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expense Date"
+            }
+          },
+          {
+            "name": "category_override",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category Override"
+            }
           }
         ],
         "requestBody": {
@@ -219,15 +251,27 @@
       "post": {
         "summary": "Add Text Record",
         "operationId": "add_text_record_add_text_post",
+        "parameters": [
+          {
+            "name": "force",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Force"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/TextRecord"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -335,6 +379,80 @@
         }
       }
     },
+    "/ocr/recognize": {
+      "post": {
+        "summary": "Ocr Recognize",
+        "description": "上传小票/支付截图，返回可修正的识别草稿。",
+        "operationId": "ocr_recognize_ocr_recognize_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_ocr_recognize_ocr_recognize_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ocr/transcribe": {
+      "post": {
+        "summary": "Ocr Transcribe",
+        "description": "上传语音，返回转写并结构化后的记账草稿。",
+        "operationId": "ocr_transcribe_ocr_transcribe_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_ocr_transcribe_ocr_transcribe_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/llm/recognize": {
       "post": {
         "summary": "Recognize Llm",
@@ -406,10 +524,93 @@
           }
         }
       }
+    },
+    "/api/stats": {
+      "get": {
+        "summary": "Api Stats",
+        "description": "返回 NiceGUI 工作台可直接消费的统计对象（全部由本地 SQL 等价计算）。",
+        "operationId": "api_stats_api_stats_get",
+        "parameters": [
+          {
+            "name": "period",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "month",
+              "title": "Period"
+            }
+          },
+          {
+            "name": "anchor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Anchor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "Body_ocr_recognize_ocr_recognize_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_ocr_recognize_ocr_recognize_post"
+      },
+      "Body_ocr_transcribe_ocr_transcribe_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_ocr_transcribe_ocr_transcribe_post"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {

@@ -10,6 +10,7 @@ browser rendering; there is no separate HTML/CSS/JavaScript frontend.
 from __future__ import annotations
 
 import argparse
+import inspect
 from datetime import date
 from typing import Any
 
@@ -20,6 +21,7 @@ except ModuleNotFoundError:
 
 import demo_data
 import backend
+from categories import STANDARD_CATEGORIES, normalize_category
 from demo_data import CATEGORIES, TODAY, can_go_forward, get_stats, shift_anchor
 
 PAGE_BG = "#f5f2eb"
@@ -309,6 +311,29 @@ def workbench() -> None:
                 )
                 send_button = ui.button(icon="send").props("round unelevated color=primary")
 
+        with ui.row().style(
+            f"width: 100%; gap: .6rem; padding: 0 .75rem .8rem; align-items: center; "
+            f"border-top: 1px solid {LINE};"
+        ):
+            ui.label("小票 / 语音录入").style(
+                f"font-size: .74rem; color: {MUTED}; white-space: nowrap;"
+            )
+            ui.upload(
+                label="上传小票",
+                auto_upload=True,
+                max_files=1,
+                on_upload=lambda event: handle_upload(event, "image"),
+            ).props('accept="image/png,image/jpeg,image/webp" dense')
+            ui.upload(
+                label="上传语音",
+                auto_upload=True,
+                max_files=1,
+                on_upload=lambda event: handle_upload(event, "audio"),
+            ).props('accept="audio/*" dense')
+            ui.label("识别结果可修正后入库").style(
+                f"font-size: .72rem; color: {MUTED}; margin-left: auto;"
+            )
+
     def append_chat_bubble(text: str, *, sent: bool, error: bool = False) -> None:
         if error:
             background, color, border = "#fbefeb", "#9c5845", "#efd8d0"
@@ -328,6 +353,82 @@ def workbench() -> None:
                     "line-height: 1.65;"
                 )
 
+    # OCR / ASR 草稿确认对话框 ---------------------------------------------
+    draft_categories = list(STANDARD_CATEGORIES)
+    with ui.dialog() as draft_dialog, ui.card().style(
+        f"width: min(430px, 92vw); padding: 1.25rem; background: {SURFACE};"
+    ):
+        ui.label("确认记账草稿").style(
+            f"font-size: 1.1rem; font-weight: 600; color: {INK}; margin-bottom: .35rem;"
+        )
+        draft_hint = ui.label("").style(f"font-size: .74rem; color: {MUTED};")
+        draft_item = ui.input("项目 / 商户").props("outlined dense")
+        draft_amount = ui.number("金额", min=0, precision=2, step=0.01).props("outlined dense")
+        draft_category = ui.select(draft_categories, label="类别").props("outlined dense")
+        draft_date = ui.input("日期").props("type=date outlined dense")
+        force_save = ui.checkbox("仍要保存（忽略重复提示）")
+        with ui.row().style("width: 100%; justify-content: flex-end; gap: .5rem; margin-top: .5rem;"):
+            ui.button("取消", on_click=draft_dialog.close).props("flat no-caps")
+            ui.button("确认入库", on_click=lambda: confirm_draft()).props("unelevated no-caps color=primary")
+
+    async def confirm_draft() -> None:
+        try:
+            amount = float(draft_amount.value or 0)
+            if amount <= 0:
+                raise ValueError("金额必须大于 0")
+            item = str(draft_item.value or "").strip() or "消费"
+            expense_date = str(draft_date.value or date.today().isoformat())
+            category = normalize_category(draft_category.value)
+            await backend.confirm_ocr(
+                item, amount, category, expense_date, force=bool(force_save.value)
+            )
+        except Exception as exc:
+            message = str(exc)
+            if "重复" in message and not force_save.value:
+                force_save.value = True
+                ui.notify(
+                    "检测到重复账单，已勾选「仍要保存」；确认后再次点击「确认入库」",
+                    type="warning",
+                )
+                return
+            ui.notify(f"入库失败：{message}", type="negative")
+            return
+        draft_dialog.close()
+        force_save.value = False
+        ui.notify("已确认入库", type="positive")
+        append_chat_bubble(f"已入库：{item} ¥{amount:.2f}", sent=False)
+        if backend.USE_BACKEND_STATS:
+            ui.timer(0.1, refresh, once=True)
+
+    async def handle_upload(event: Any, kind: str) -> None:
+        if not backend.USE_BACKEND_OCR:
+            ui.notify("OCR 未启用：请先启动后端并设置 BACKEND_USE_OCR=1", type="negative")
+            return
+        try:
+            content = event.content.read()
+            if inspect.isawaitable(content):
+                content = await content
+            data = bytes(content)
+            mime = backend.normalize_upload_mime(
+                kind,
+                getattr(event, "type", None),
+                getattr(event, "name", None),
+            )
+            result = await backend.recognize_upload(kind, data, mime)
+        except Exception as exc:
+            ui.notify(f"识别失败：{exc}", type="negative")
+            return
+
+        amount = result.get("amount")
+        draft_item.value = result.get("merchant") or result.get("note") or "消费"
+        draft_amount.value = float(amount) if amount else None
+        category = normalize_category(result.get("category"))
+        draft_category.value = category if category in draft_categories else "其他"
+        draft_date.value = result.get("occurred_on") or date.today().isoformat()
+        confidence = result.get("confidence") or 0
+        draft_hint.text = f"来源：{result.get('source', 'unknown')} · 置信度 {float(confidence):.0%}"
+        draft_dialog.open()
+
     chat_busy = False
 
     async def send_message(_event: Any = None) -> None:
@@ -341,6 +442,11 @@ def workbench() -> None:
         chat_input.value = ""
         chat_input.run_method("focus")
         if not backend.USE_BACKEND_CHAT:
+            append_chat_bubble(
+                "当前是本地演示模式，未启用后端问答。"
+                "如需真实记账/查账，请先启动 FastAPI 后端并设置环境变量 BACKEND_USE_CHAT=1。",
+                sent=False,
+            )
             return
 
         chat_busy = True

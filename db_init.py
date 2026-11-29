@@ -1,37 +1,50 @@
-import sqlite3
-import os
+"""Initialize the SQLite schema without injecting demo data by default.
 
-def init_database():
-    db_path = 'finance.db'
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
-    
-    print("正在连接并初始化数据库...")
-    cursor.execute('''
-    CREATE TABLE IF NOT EXISTS transactions (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        amount REAL NOT NULL,
-        category TEXT NOT NULL,
-        merchant TEXT,
-        trans_time TEXT NOT NULL,
-        created_at TEXT DEFAULT (datetime('now', 'localtime'))
-    )
-    ''')
-    cursor.execute('''
-    CREATE TABLE IF NOT EXISTS budgets (
-        category TEXT PRIMARY KEY,
-        month_limit REAL NOT NULL
-    )
-    ''')
-    cursor.execute(
-    "INSERT INTO transactions (amount, category, merchant, trans_time) VALUES (?, ?, ?, ?)", 
-    (35.5, "餐饮", "肯德基", "2026-11-28 12:30:00")
-    )
-    print("✅ 插入了一条测试数据！")
+Run ``python db_init.py`` for a clean ledger, or
+``python db_init.py --with-demo`` to insert the single legacy demo record.
+FINANCE_DB_PATH is honored so local and container paths stay consistent.
+"""
 
-    conn.commit()
-    conn.close()
+import sys
+from pathlib import Path
 
-    print(f"✅ 数据库初始化成功！已生成文件: {os.path.abspath(db_path)}")
+_ROOT = Path(__file__).resolve().parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+import database_manager as db  # noqa: E402
+
+
+DEMO_RECORD = (35.5, "餐饮", "肯德基", "2026-11-28 12:30:00")
+
+
+def init_database(with_demo: bool = False) -> None:
+    db.init_db()
+    print(f"✅ 数据库初始化成功：{Path(db.DB_PATH).resolve()}")
+
+    if not with_demo:
+        return
+
+    conn = db.sqlite3.connect(db.DB_PATH)
+    try:
+        exists = conn.execute(
+            "SELECT COUNT(*) FROM transactions "
+            "WHERE amount = ? AND merchant = ? AND trans_time = ?",
+            DEMO_RECORD[:1] + DEMO_RECORD[2:],
+        ).fetchone()[0]
+        if exists == 0:
+            conn.execute(
+                "INSERT INTO transactions (amount, category, merchant, trans_time) "
+                "VALUES (?, ?, ?, ?)",
+                DEMO_RECORD,
+            )
+            conn.commit()
+            print("✅ 已插入一条演示数据（--with-demo）")
+        else:
+            print("✅ 演示数据已存在，跳过插入")
+    finally:
+        conn.close()
+
+
 if __name__ == "__main__":
-    init_database()
+    init_database(with_demo="--with-demo" in sys.argv)

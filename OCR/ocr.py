@@ -4,10 +4,19 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Any
+
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from categories import STANDARD_CATEGORIES, normalize_category  # noqa: E402
+
 # 配置
 try:
     from dotenv import load_dotenv
@@ -17,7 +26,7 @@ try:
         here = Path(__file__).resolve().parent
         for base in [here, *here.parents][:5]:
             candidate = base / ".env"
-            if candidate.exists():
+            if candidate.is_file():
                 load_dotenv(candidate)
                 return
     _load_env()
@@ -33,7 +42,7 @@ VISION_MODEL = os.getenv("VISION_MODEL", "qwen3-vl-plus")
 ASR_MODEL = os.getenv("ASR_MODEL", "qwen3-asr-flash")
 TEXT_MODEL = os.getenv("TEXT_MODEL", "qwen-plus")
 
-CATEGORIES = ["餐饮", "交通", "购物", "居住", "娱乐", "医疗", "教育", "", "其他"]
+CATEGORIES = list(STANDARD_CATEGORIES)
 MAX_EDGE = 2000
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_AUDIO_BYTES = 20 * 1024 * 1024
@@ -49,7 +58,7 @@ OCR_PROMPT = """你是小票识别模块。读出这张小票/支付截图里的
 {"amount": 数字或 null,
  "merchant": "商户名或 null",
  "date": "YYYY-MM-DD 或 null",
- "category": "餐饮/交通/购物/居住/娱乐/医疗/教育/其他",
+ "category": "餐饮/交通/购物/娱乐/学习/医疗/生活/其他",
  "items": ["商品1", "商品2"],
  "confidence": 0~1}
 
@@ -60,7 +69,7 @@ OCR_PROMPT = """你是小票识别模块。读出这张小票/支付截图里的
 
 TEXT_PROMPT = """把这句话转成记账 JSON，只输出 JSON：
 
-{"amount": 数字或 null, "category": "餐饮/交通/购物/居住/娱乐/医疗/教育/人情/其他",
+{"amount": 数字或 null, "category": "餐饮/交通/购物/娱乐/学习/医疗/生活/其他",
  "date_text": "原样抄写时间词，如「昨天」「11月1号」，没说就填「今天」",
  "note": "原句"}
 
@@ -86,6 +95,48 @@ def _strip_fence(text: str) -> str:
 
 def _parse_json(text: str) -> dict[str, Any]:
     return json.loads(_strip_fence(text))
+
+
+_IMAGE_MIME_ALIASES = {
+    "image/jpg": "image/jpeg",
+    "image/pjpeg": "image/jpeg",
+    "image/x-png": "image/png",
+}
+_AUDIO_MIME_ALIASES = {
+    "audio/x-wav": "audio/wav",
+    "audio/wave": "audio/wav",
+    "audio/x-m4a": "audio/m4a",
+    "audio/x-mp3": "audio/mpeg",
+}
+
+
+def normalize_image_mime(mime: str | None) -> str:
+    value = (mime or "").strip().lower()
+    return _IMAGE_MIME_ALIASES.get(value, value or "image/jpeg")
+
+
+def normalize_audio_mime(mime: str | None) -> str:
+    value = (mime or "").strip().lower()
+    return _AUDIO_MIME_ALIASES.get(value, value or "audio/wav")
+
+
+def _coerce_amount(value: Any) -> float | None:
+    """Extract a positive amount from numbers or strings such as ``¥1,028.50元``."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        amount = float(value)
+    elif isinstance(value, str):
+        match = re.search(r"-?\d+(?:\.\d+)?", value.replace(",", "").strip())
+        if not match:
+            return None
+        amount = float(match.group(0))
+    else:
+        return None
+    if not math.isfinite(amount) or amount <= 0:
+        return None
+    return round(amount, 2)
+
 
 def prepare_image(data: bytes) -> bytes:
     from PIL import Image, ImageOps
@@ -118,8 +169,7 @@ def _recognize_image(data: bytes) -> dict[str, Any]:
     result["raw"] = raw
     result.setdefault("amount", None)
     result.setdefault("confidence", 0.6)
-    if result.get("category") not in CATEGORIES:
-        result["category"] = "其他"
+    result["category"] = normalize_category(result.get("category"))
     return result
 
 def _speech_to_text(data: bytes, mime: str) -> str:
@@ -148,9 +198,40 @@ def _text_to_record(text: str) -> dict[str, Any]:
         response_format={"type": "json_object"},
     )
     record = _parse_json(resp.choices[0].message.content)
-    if record.get("category") not in CATEGORIES:
-        record["category"] = "其他"
+    record["category"] = normalize_category(record.get("category"))
     return record
+
+
+def resolve_date_text(date_text: str | None) -> str | None:
+    """把「昨天/前天/今天/N月N日」转成 ISO 日期；无法判断则返回 None。"""
+    from datetime import date, timedelta
+
+    if not isinstance(date_text, str) or not date_text.strip():
+        return None
+    text = date_text.strip()
+    today = date.today()
+    try:
+        return date.fromisoformat(text[:10]).isoformat()
+    except ValueError:
+        pass
+    if "大前天" in text:
+        return (today - timedelta(days=3)).isoformat()
+    if "前天" in text:
+        return (today - timedelta(days=2)).isoformat()
+    if "昨天" in text or "昨日" in text:
+        return (today - timedelta(days=1)).isoformat()
+    if "今天" in text or "今日" in text or text == "":
+        return today.isoformat()
+    import re as _re
+    match = _re.search(r"(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?", text)
+    if match:
+        month, day = int(match.group(1)), int(match.group(2))
+        for year in (today.year, today.year - 1):
+            try:
+                return date(year, month, day).isoformat()
+            except ValueError:
+                continue
+    return None
 
 # 对外接口
 def _ok(source: str, **fields: Any) -> dict[str, Any]:
@@ -172,21 +253,22 @@ def recognize(image: bytes, *, mime: str = "image/jpeg") -> dict[str, Any]:
             return _err("image", "NO_KEY", "服务端未配置有效的 DASHSCOPE_API_KEY")
         if not image:
             return _err("image", "EMPTY", "图片是空的")
+        mime = normalize_image_mime(mime)
         if mime not in IMAGE_MIME:
             return _err("image", "UNSUPPORTED_TYPE", f"不支持的图片格式：{mime}")
         if len(image) > MAX_IMAGE_BYTES:
             return _err("image", "TOO_LARGE", "图片超过 8MB，请先压缩")
 
         result = _recognize_image(image)
-        amount = result.get("amount")
-        if amount in (None, 0, "0", ""):
-            return _err("image", "NO_AMOUNT", "没能从小票上读出金额，请手工填写")
+        amount = _coerce_amount(result.get("amount"))
+        if amount is None:
+            return _err("image", "NO_AMOUNT", "没能从小票上读出有效金额，请手工填写")
 
         return _ok(
             "image",
-            amount=round(float(amount), 2),
-            occurred_on=result.get("date") or None,
-            category=result.get("category") or "其他",
+            amount=amount,
+            occurred_on=resolve_date_text(result.get("date")),
+            category=normalize_category(result.get("category")),
             merchant=result.get("merchant") or None,
             note="、".join(result.get("items") or []) or result.get("merchant"),
             confidence=float(result.get("confidence") or 0.6),
@@ -202,6 +284,7 @@ def transcribe(audio: bytes, *, mime: str = "audio/wav") -> dict[str, Any]:
             return _err("audio", "NO_KEY", "服务端未配置有效的 DASHSCOPE_API_KEY")
         if not audio:
             return _err("audio", "EMPTY", "音频是空的")
+        mime = normalize_audio_mime(mime)
         if mime not in AUDIO_MIME:
             return _err("audio", "UNSUPPORTED_TYPE", f"不支持的音频格式：{mime}")
         if len(audio) > MAX_AUDIO_BYTES:
@@ -209,9 +292,15 @@ def transcribe(audio: bytes, *, mime: str = "audio/wav") -> dict[str, Any]:
 
         text = _speech_to_text(audio, mime)
         record = _text_to_record(text) if text else {}
-        return _ok("audio", amount=record.get("amount"), category=record.get("category") or "其他",
+        occurred_on = resolve_date_text(record.get("date_text")) or resolve_date_text(text)
+        amount = _coerce_amount(record.get("amount"))
+        return _ok("audio", amount=amount, occurred_on=occurred_on,
+                   category=normalize_category(record.get("category")),
                    note=record.get("note") or text, confidence=0.7, raw=text)
     except Exception as exc:
         return _err("audio", "MODEL_ERROR", f"{type(exc).__name__}: {exc}"[:200])
 
-__all__ = ["recognize", "transcribe", "available", "CATEGORIES"]
+__all__ = [
+    "recognize", "transcribe", "available", "CATEGORIES",
+    "normalize_image_mime", "normalize_audio_mime",
+]

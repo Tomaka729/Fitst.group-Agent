@@ -1,0 +1,17 @@
+.git
+.gitignore
+.workbuddy
+__pycache__
+*.pyc
+*.pyo
+*.db
+.env
+.env.*
+!.env.example
+expense_demo
+build
+*.egg-info
+.venv
+venv
+.DS_Store
+*.log

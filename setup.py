@@ -1,7 +1,10 @@
 from setuptools import setup, Extension
 import pybind11
+import sys
 
-cpp_args = ['/std:c++17'] 
+# MSVC 用 /std:c++17；GCC/Clang(macOS/Linux) 用 -std=c++17
+cpp_args = ['/std:c++17'] if sys.platform == 'win32' else ['-std=c++17']
+
 
 ext_modules = [
     Extension(

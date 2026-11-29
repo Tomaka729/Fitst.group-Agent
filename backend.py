@@ -2,15 +2,18 @@
 
 Default mode uses local demo data and does not send any HTTP requests.
 
-To connect a real backend:
-1. Replace every "****" in the basic configuration below.
-2. Adapt the REQUEST FORMAT functions if your field names differ.
-3. Adapt the RESPONSE FORMAT parsers to your actual response shape.
-4. Set USE_BACKEND_STATS / USE_BACKEND_CHAT to True.
+To connect the bundled FastAPI backend:
+1. Start it: cd fastapi_backend && uvicorn main:app --port 8001
+   (or run `python run_all.py` to start both backend and frontend).
+2. Set BACKEND_USE_STATS=1 / BACKEND_USE_CHAT=1 / BACKEND_USE_OCR=1.
+3. Request/response formats already match /api/stats, /llm/query,
+   /ocr/recognize, /ocr/transcribe and /ocr/confirm.
+Custom backends: adapt build_* and parse_* functions below.
 """
 
 from __future__ import annotations
 
+import os
 from datetime import date
 from typing import Any
 
@@ -18,13 +21,19 @@ import httpx
 
 # ---------------------------------------------------------------------------
 # Basic configuration
+# 默认仍为纯本地演示模式；设置环境变量 BACKEND_USE_STATS=1 / BACKEND_USE_CHAT=1
+# 即可接入本机 FastAPI（无需修改代码）。
 # ---------------------------------------------------------------------------
-USE_BACKEND_STATS = False
-USE_BACKEND_CHAT = False
+USE_BACKEND_STATS = os.getenv("BACKEND_USE_STATS", "0").strip().lower() in ("1", "true", "yes")
+USE_BACKEND_CHAT = os.getenv("BACKEND_USE_CHAT", "0").strip().lower() in ("1", "true", "yes")
+USE_BACKEND_OCR = os.getenv("BACKEND_USE_OCR", "0").strip().lower() in ("1", "true", "yes")
 
-BASE_URL = "****"
-STATS_PATH = "****"
-CHAT_PATH = "****"
+BASE_URL = os.getenv("BACKEND_BASE_URL", "http://127.0.0.1:8001")
+STATS_PATH = "/api/stats"
+CHAT_PATH = "/llm/query"
+OCR_IMAGE_PATH = "/ocr/recognize"
+OCR_AUDIO_PATH = "/ocr/transcribe"
+OCR_CONFIRM_PATH = "/ocr/confirm"
 
 REQUEST_TIMEOUT = 20.0
 CHAT_TIMEOUT = 90.0
@@ -39,44 +48,59 @@ class BackendError(RuntimeError):
     """Raised when the backend is not configured or returns invalid data."""
 
 
+def _http_error_message(exc: httpx.HTTPStatusError, fallback: str) -> str:
+    """Prefer the backend's structured error message over httpx's generic text."""
+    try:
+        body = exc.response.json()
+    except ValueError:
+        return fallback
+    if isinstance(body, dict):
+        detail = body.get("detail")
+        if isinstance(detail, dict) and detail.get("message"):
+            return str(detail["message"])
+        if body.get("message"):
+            return str(body["message"])
+    return fallback
+
+
 def _base_url() -> str:
     value = BASE_URL.strip()
     if not value or "****" in value:
-        raise BackendError("请先在 backend.py 中填写 BASE_URL（替换 ****）")
+        raise BackendError("请设置环境变量 BACKEND_BASE_URL")
     return value.rstrip("/")
 
 
 def _endpoint(path: str) -> str:
     value = path.strip()
     if not value or "****" in value:
-        raise BackendError("请先在 backend.py 中填写接口路径（替换 ****）")
+        raise BackendError("接口路径配置无效，请检查 backend.py")
     if not value.startswith("/"):
         value = "/" + value
     return _base_url() + value
 
 
 # ---------------------------------------------------------------------------
-# REQUEST FORMAT  ****
-# Replace these fields/format with the request format required by your backend.
+# REQUEST FORMAT
+# Aligned with the bundled FastAPI backend. Replace for a custom backend.
 # ---------------------------------------------------------------------------
 def build_stats_params(period: str, anchor: date) -> dict[str, Any]:
-    """Query parameters sent to the statistics endpoint."""
+    """Query parameters sent to GET /api/stats."""
     return {
         "period": period,
-        "date": anchor.isoformat(),
+        "anchor": anchor.isoformat(),
     }
 
 
 def build_chat_payload(message: str) -> dict[str, Any]:
-    """JSON body sent to the chat endpoint."""
+    """JSON body sent to POST /llm/query (TextRecord)."""
     return {
-        "message": message,
+        "text": message,
     }
 
 
 # ---------------------------------------------------------------------------
-# RESPONSE FORMAT  ****
-# Adapt these parsers to the actual response of your backend.
+# RESPONSE FORMAT
+# Aligned with /api/stats and /llm/query. Adapt for a custom backend.
 # ---------------------------------------------------------------------------
 def parse_stats_response(payload: Any) -> dict[str, Any]:
     """Return the stats object consumed by the UI.
@@ -131,8 +155,14 @@ def parse_chat_response(payload: Any) -> str:
     if isinstance(data, str):
         return data
     if isinstance(data, dict):
-        for key in ("reply", "message", "content", "text"):
+        # FastAPI /llm/query 把自然语言答复放在 answer 字段
+        for key in ("answer", "reply", "message", "content", "text"):
             value = data.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+    if isinstance(payload, dict):
+        for key in ("answer", "reply", "message", "content", "text"):
+            value = payload.get(key)
             if isinstance(value, str) and value.strip():
                 return value
     raise BackendError("聊天接口返回格式不正确：未找到回复文本")
@@ -187,3 +217,100 @@ async def send_chat(message: str) -> str:
         raise
     except httpx.HTTPError as exc:
         raise BackendError(f"聊天接口请求失败：{exc}") from exc
+
+
+# ---------------------------------------------------------------------------
+# OCR / ASR request helpers
+# 上传走 multipart；返回的草稿由用户确认后才通过 /ocr/confirm 入库。
+# ---------------------------------------------------------------------------
+def normalize_upload_mime(kind: str, mime: str | None, filename: str | None = None) -> str:
+    """Normalize browser-reported MIME types before sending them to FastAPI."""
+    value = (mime or "").strip().lower()
+    name = (filename or "").lower()
+
+    if kind == "image":
+        if value in ("image/jpg", "image/jpeg", "image/pjpeg") or name.endswith((".jpg", ".jpeg")):
+            return "image/jpeg"
+        if value == "image/png" or name.endswith(".png"):
+            return "image/png"
+        if value == "image/webp" or name.endswith(".webp"):
+            return "image/webp"
+        return value or "image/jpeg"
+
+    if value in ("audio/x-wav", "audio/wave", "audio/wav") or name.endswith(".wav"):
+        return "audio/wav"
+    if value in ("audio/mp3", "audio/x-mp3", "audio/mpeg") or name.endswith(".mp3"):
+        return "audio/mpeg"
+    if value in ("audio/mp4", "audio/m4a", "audio/x-m4a") or name.endswith((".m4a", ".mp4")):
+        return "audio/mp4"
+    if value in ("audio/webm", "audio/ogg", "audio/opus"):
+        return value
+    return value or "audio/wav"
+
+
+async def recognize_upload(kind: str, data: bytes, mime: str) -> dict[str, Any]:
+    """POST an image or audio upload and return the structured draft."""
+    if not USE_BACKEND_OCR:
+        raise BackendError("OCR 后端尚未启用")
+    if kind not in ("image", "audio"):
+        raise BackendError("未知上传类型")
+    path = OCR_IMAGE_PATH if kind == "image" else OCR_AUDIO_PATH
+    filename = "upload.png" if kind == "image" else "upload.wav"
+    try:
+        async with httpx.AsyncClient(timeout=CHAT_TIMEOUT, headers=HEADERS or None) as client:
+            response = await client.post(
+                _endpoint(path),
+                files={"file": (filename, data, mime)},
+            )
+            response.raise_for_status()
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise BackendError("识别接口没有返回有效 JSON") from exc
+            if not isinstance(payload, dict):
+                raise BackendError("识别接口返回格式不正确")
+            if not payload.get("ok", True):
+                error = payload.get("error") or {}
+                raise BackendError(error.get("message") or "识别失败")
+            return payload
+    except BackendError:
+        raise
+    except httpx.HTTPStatusError as exc:
+        raise BackendError(_http_error_message(exc, "识别请求失败")) from exc
+    except httpx.HTTPError as exc:
+        raise BackendError(f"识别接口请求失败：{exc}") from exc
+
+
+async def confirm_ocr(
+    item: str,
+    money: float,
+    category: str,
+    expense_date: str,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Confirm a corrected draft and persist it through the FastAPI backend."""
+    if not USE_BACKEND_OCR:
+        raise BackendError("OCR 后端尚未启用")
+    try:
+        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT, headers=HEADERS or None) as client:
+            response = await client.post(
+                _endpoint(OCR_CONFIRM_PATH),
+                json={
+                    "item": item,
+                    "money": money,
+                    "category": category,
+                    "date": expense_date,
+                },
+                params={"force": "true"} if force else None,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if isinstance(payload, dict) and payload.get("success") is False:
+                raise BackendError(str(payload.get("message") or "确认失败"))
+            return payload if isinstance(payload, dict) else {}
+    except BackendError:
+        raise
+    except httpx.HTTPStatusError as exc:
+        raise BackendError(_http_error_message(exc, "确认失败")) from exc
+    except httpx.HTTPError as exc:
+        raise BackendError(f"确认请求失败：{exc}") from exc

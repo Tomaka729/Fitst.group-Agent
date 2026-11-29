@@ -1,11 +1,16 @@
 import sqlite3
 import os
+from pathlib import Path
 
-DB_PATH = 'finance.db'
+# 持久化路径可由环境变量覆盖；容器内由 FINANCE_DB_PATH 指向挂载卷。
+DB_PATH = os.getenv("FINANCE_DB_PATH", "finance.db")
 
 def init_db():
     """1. 数据库连接与建表（初始化用）"""
-    conn = sqlite3.connect(DB_PATH)
+    target = Path(DB_PATH)
+    if target.parent != Path("."):
+        target.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(target))
     cursor = conn.cursor()
     cursor.execute('''
     CREATE TABLE IF NOT EXISTS transactions (
@@ -77,11 +82,31 @@ def check_budget(category):
     if limit and used > limit[0]:
         return f"【超支预警】{category}本月已用{used:.2f}元，超出预算{limit[0]:.2f}元！"
     return None
-import cpp_stats 
+def _cpp_module():
+    """按需加载 C++ 扩展；未编译时回退到纯 Python，避免拖垮整个模块。"""
+    try:
+        import cpp_stats
+        return cpp_stats
+    except Exception:
+        return None
+
+
+def sum_by_category(categories, amounts):
+    """统一入口：优先调用 pybind11 C++ 聚合，未编译扩展时用 Python 兜底。"""
+    cpp = _cpp_module()
+    if cpp is not None:
+        try:
+            return dict(cpp.sum_by_category(list(categories), [float(x) for x in amounts]))
+        except Exception:
+            pass
+    result = {}
+    for name, amount in zip(categories, amounts):
+        result[name] = result.get(name, 0.0) + float(amount)
+    return result
+
 
 def get_cpp_category_stats(month: str):
-    data = get_category_stats(month) 
+    data = get_category_stats(month)
     categories = [row[0] for row in data]
     amounts = [row[1] for row in data]
-    result = cpp_stats.sum_by_category(categories, amounts)
-    return result
+    return sum_by_category(categories, amounts)

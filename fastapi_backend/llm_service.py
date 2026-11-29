@@ -1,8 +1,15 @@
 from datetime import date
 import json
 import os
+import sys
 from pathlib import Path
 from dotenv import load_dotenv
+
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from categories import STANDARD_CATEGORIES  # noqa: E402
 
 from openai import (
     OpenAI,
@@ -47,8 +54,8 @@ def ask_llm(text, system_prompt=None):
 2. money：消费金额，必须为数字
 
 3. category：消费类别
-   只能从以下八种类别中选择：
-   餐饮、交通、购物、娱乐、学习、医疗、生活、其他。
+   只能从以下类别中选择：
+   {"、".join(STANDARD_CATEGORIES)}。
    不允许自行创造新的类别名称。
    无法判断消费类别时归入其他。
 
@@ -145,8 +152,8 @@ def parse_query(text):
 2. end_date：查询结束日期
 
 3. category：消费类别
-   只能从以下八种类别中选择：
-   餐饮、交通、购物、娱乐、学习、医疗、生活、其他。
+   只能从以下类别中选择：
+   {"、".join(STANDARD_CATEGORIES)}。
    查询全部类别时返回null。
    将美食、饮食统一为餐饮。
    将出行、交通费统一为交通。
