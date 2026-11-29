@@ -126,6 +126,29 @@ docker run --rm --init -p 8080:8080 ghcr.io/<你的用户名>/<仓库名>:latest
 
 镜像名统一转为小写。该应用没有登录鉴权，不要把带有真实数据的实例直接暴露到公网。
 
+##  数据库设计与持久化
+
+本项目默认使用 **SQLite** 作为轻量级数据存储方案，搭配后端 `FastAPI` 使用，保证数据的结构化持久化。数据库无需额外部署，会在首次运行时自动创建。
+
+### 1. 数据库位置与初始化
+- **存储路径**：默认生成在项目根目录的 `ledger.db` 文件中（已在 `.gitignore` 中排除，不会提交至仓库）。
+- **自动建表**：项目启动时，后端会检测表是否存在，若不存在则自动执行建表语句。
+- **重置数据**：如果需要清空所有数据恢复至初始状态，只需删除 `ledger.db` 文件并重启应用即可。若开启前端的 `demo_data.py` 演示模式，则不受数据库变动影响。
+
+### 2. 核心数据表结构 (`records` 账单表)
+以下为该应用核心账单记录表的设计，采用标准化的字段以支持前端的分类统计和自然语言查账：
+
+| 字段名 | 数据类型 | 约束条件 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `id` | INTEGER | PRIMARY KEY AUTOINCREMENT | 账单唯一标识符 |
+| `amount` | REAL | NOT NULL | 消费金额 |
+| `category` | VARCHAR(50) | NOT NULL | 消费类别（如：餐饮、交通、购物等） |
+| `merchant` | VARCHAR(100) | NULL | 商户名称（OCR/LLM 识别提取） |
+| `description` | TEXT | NULL | 备注说明（如：和同事 AA） |
+| `record_date` | DATETIME | NOT NULL | 消费发生时间（默认当前时间） |
+| `created_at` | DATETIME | DEFAULT CURRENT_TIMESTAMP | 记录入库时间 |
+
+
 ## 接入后端
 
 默认 `backend.py` 中的开关为 `False`，页面只读取本地演示数据，不发送网络请求。
@@ -169,6 +192,14 @@ USE_BACKEND_CHAT = False
 - 两个开关都关闭：完全使用本地演示数据，聊天不自动回复。
 
 `BACKEND_BASE_URL`、接口路径和请求/响应格式都集中在 `backend.py` 中，不需要改 `app.py`。
+
+### 数据库接口与扩展说明
+
+前端与数据库之间通过 FastAPI 的 RESTful 接口进行解耦交互。当你切换为真实后端时：
+
+1. **连接配置**：修改 `backend.py` 中的 `BASE_URL`，实际请求会发送至你的 FastAPI 服务。该服务端应当连接真实的 SQLite 数据库。
+2. **字段映射**：前端的统计图表（日/周/月统计）依赖于后端返回的 JSON 数据。需确保数据库中 `amount`、`category`、`record_date` 等字段的查询结果，能正确映射到 `backend.py` 中 `parse_stats_response()` 所解析的响应格式中。
+3. **数据迁移**：如果后续需要从 SQLite 迁移至 MySQL 或 PostgreSQL，只需修改后端（FastAPI）的数据库连接驱动和 ORM 配置，前端无需改动。接口请求与响应格式保持一致即可。
 
 ## 文件说明
 
