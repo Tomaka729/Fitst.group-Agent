@@ -8,6 +8,8 @@
 - 饼图直接显示分类和百分比；柱状图分类名称使用加粗大字号
 - 默认使用 `demo_data.py` 的本地演示数据；可在 `backend.py` 接入真实后端
 
+**项目简介与背景**：本项目是面向个人的记账与消费分析工具，用一句话（如「午饭 25 元」）或一张小票截图代替逐项填表，由系统自动完成金额提取、分类与入库。传统记账软件需要手动填写金额、分类、备注，步骤繁琐，多数人难以坚持；只记不汇总也很难看出钱花在哪里。本项目把「录入 — 统计 — 查询」串成一条闭环，并用图表呈现消费结构。
+
 ## 项目背景与需求
 
 **1.确定统一使用的开发语言和数据库**
@@ -30,235 +32,174 @@
    - 例如「我上个月吃饭花了多少？」「这个月哪类花得最多？」
    - 需要真正解析时间范围与类别，而不是把问题原样丢给模型自由回答
 
+**设计目标**（对应上面的功能清单）：交互尽量简单，用对话/截图代替表单；支持自然语言与小票截图两种录入；按时间维度统计并用图表展示；回答账单问题时**以数据库记录为准**，金额与分类由本地计算，避免模型凭印象作答。
+
 ## 运行
 
-需要 Python 3.10+。先安装依赖：
+需要 Python 3.10+（推荐 3.12）。先安装依赖：
 
 ```bash
 python -m pip install -r requirements.txt
 ```
 
-启动：
+**一键启动完整链路**（前端 8080 + 后端 8001，默认打开统计/聊天/OCR 三个开关）：
 
 ```bash
-python app.py
+python setup.py build_ext --inplace   # 可选：编译 C++ 统计扩展；未编译时自动回退 Python
+python run_all.py
 ```
 
-默认地址为 <http://127.0.0.1:8080/>。不想自动打开浏览器时：
+工作台 <http://127.0.0.1:8080/>，接口文档 <http://127.0.0.1:8001/docs>。账本默认写入 `finance.db`（可用 `FINANCE_DB_PATH` 覆盖），重启不丢数据；初始化空账本用 `python db_init.py`（默认不注入演示数据）。
+
+只想启动前端、零网络请求的纯演示模式：
 
 ```bash
-python app.py --no-open
+python app.py                     # 默认 127.0.0.1:8080
+python app.py --no-open --port 8090   # 不自动开浏览器 / 自定义端口
 ```
 
-也可以自定义监听地址和端口：
-
-```bash
-python app.py --host 127.0.0.1 --port 8090
-```
+也可以自定义监听地址：`python app.py --host 127.0.0.1 --port 8090`。
 
 ## Docker
 
-需要安装 Docker Desktop 或 Docker Engine。镜像默认使用 `Asia/Shanghai` 时区。
-
-使用 Docker Compose 构建并启动：
+镜像包含**全部模块**（NiceGUI 前端、FastAPI 后端、SQLite 层、OCR/ASR、已编译的 C++ 扩展），由 `run_all.py` 同时启动两个端口；默认 `Asia/Shanghai` 时区。
 
 ```bash
 docker compose up --build -d
+# 工作台 http://127.0.0.1:8080/    接口文档 http://127.0.0.1:8001/docs
+docker compose logs -f
+docker compose down          # 停止；命名卷 ledger-data 会保留账本
+docker compose down -v       # 连同账本数据一并清空
 ```
 
-然后访问 <http://127.0.0.1:8080/>。停止：
+- **端口**：`8080` 为 NiceGUI 工作台，`8001` 为 FastAPI / OCR / ASR 接口。宿主机端口如需调整，直接改 `docker-compose.yml` 的 `ports` 映射即可。
+- **数据持久化**：账本放在命名卷 `ledger-data`，映射到容器 `/app/data`（内含 `finance.db`），容器重建后数据仍在；不配置卷则重启会丢数据。
+- **密钥**：在项目根目录 `.env` 中设置 `DASHSCOPE_API_KEY`，Compose 自动读取；文件不存在时以本地规则模式启动，不会报错。
+- 构建时可覆盖时区：`docker build --build-arg TZ=Asia/Shanghai -t ledger-workbench .`。
+
+也可直接使用 Docker：
 
 ```bash
-docker compose down
+docker run --rm --init -p 8080:8080 -p 8001:8001 \
+  -v ledger-data:/app/data -e DASHSCOPE_API_KEY= ledger-workbench
 ```
 
-默认把宿主机 `8080` 映射到容器 `8080`。如果端口已被占用，可以通过 `APP_PORT` 修改宿主机端口：
+该应用没有登录鉴权，不要把实例直接暴露到公网。
 
-```bash
-# macOS / Linux
-APP_PORT=8090 docker compose up --build -d
+## 数据库设计与持久化
 
-# Windows PowerShell
-$env:APP_PORT="8090"; docker compose up --build -d
-```
-
-然后访问 <http://127.0.0.1:8090/>。
-
-也可以直接使用 Docker：
-
-```bash
-docker build -t ledger-workbench .
-docker run --rm --init -p 8080:8080 ledger-workbench
-```
-
-如果宿主机端口不同：
-
-```bash
-docker run --rm --init -p 8090:8080 ledger-workbench
-```
-
-构建时也可以覆盖时区：
-
-```bash
-docker build --build-arg TZ=Asia/Shanghai -t ledger-workbench .
-```
-
-当前数据在内存中生成，容器重启后会恢复演示数据，不需要额外挂载数据卷。
-
-### 数据库持久化与 Docker 部署
-
-在上面的 Docker 构建过程中，为了支持真实的记账业务，我们引入了 SQLite 数据库作为数据存储层。使用 Docker 部署时，请注意以下关于数据库持久化的配置：
-
-#### 1. 容器内环境配置
-- 构建镜像时，`schema.sql`（建表语句）已经被打包进容器中。
-- 应用启动时，后端服务（`backend.py`）会自动检测并执行 `schema.sql` 来初始化数据表。
-
-#### 2. 数据持久化 (Volume挂载)
-**请注意**：Docker 容器是无状态的。如果不配置数据卷，每次重启或删除容器，您记录的账单数据将**全部丢失**并重置为演示状态。
-为此，Dockerfile 中已声明了 `/app/data` 目录作为挂载点。使用 `docker compose` 或 `docker run` 启动时，请务必挂载该目录。
-
-**使用 Docker Compose（推荐）：**
-在 `docker-compose.yml` 中，已配置了本地目录挂载：
-```yaml
-services:
-  ledger-app:
-    build: .
-    ports:
-      - "8080:8080"
-    volumes:
-      - ./data:/app/data  # 将宿主机的 ./data 目录挂载到容器的 /app/data
-
-## GitHub Actions 自动构建镜像
-
-仓库包含 [.github/workflows/docker-publish.yml](.github/workflows/docker-publish.yml)。推送到 `main` 或 `master` 分支、创建 `v*` 标签，或手动运行工作流时，会自动构建并发布多架构 Docker 镜像到 GitHub Container Registry：
-
-```text
-ghcr.io/<你的用户名>/<仓库名>:latest
-```
-
-推送后：
-
-1. 打开 GitHub 仓库的 **Actions** 页面，运行或等待 **Docker image** 工作流完成。
-2. 如果希望其他人无需登录即可拉取镜像，需要在仓库的 **Packages** 设置中把该镜像可见性设为 **Public**。
-3. 使用者可以运行：
-
-```bash
-docker pull ghcr.io/<你的用户名>/<仓库名>:latest
-docker run --rm --init -p 8080:8080 ghcr.io/<你的用户名>/<仓库名>:latest
-```
-
-镜像名统一转为小写。该应用没有登录鉴权，不要把带有真实数据的实例直接暴露到公网。
-
-##  数据库设计与持久化
-
-本项目默认使用 **SQLite** 作为轻量级数据存储方案，搭配后端 `FastAPI` 使用，保证数据的结构化持久化。数据库无需额外部署，会在首次运行时自动创建。
+本项目默认使用 **SQLite** 作为轻量级数据存储方案，搭配后端 `FastAPI` 使用，保证数据的结构化持久化。所有账单问答**以数据库记录为准**，金额、笔数与排行均由本地 SQL / Python 聚合计算，模型只负责把自然语言解析成查询条件，不直接给出数字。
 
 ### 1. 数据库位置与初始化
-- **存储路径**：默认生成在项目根目录的 `ledger.db` 文件中（已在 `.gitignore` 中排除，不会提交至仓库）。
-- **自动建表**：项目启动时，后端会检测表是否存在，若不存在则自动执行建表语句。
-- **重置数据**：如果需要清空所有数据恢复至初始状态，只需删除 `ledger.db` 文件并重启应用即可。若开启前端的 `demo_data.py` 演示模式，则不受数据库变动影响。
+- **存储路径**：默认在项目根目录生成 `finance.db`（已在 `.gitignore` 中排除，不会提交至仓库）；可用环境变量 `FINANCE_DB_PATH` 覆盖，容器内指向命名卷 `/app/data/finance.db`。
+- **自动建表**：后端启动时经 `fastapi_backend/repository.py` 调用 `database_manager.init_db()` 建表，已存在则跳过。
+- **手动初始化**：`python db_init.py` 建空账本；`python db_init.py --with-demo` 才插入旧演示记录。
+- **重置数据**：删除 `finance.db` 后重启即可；前端 `demo_data.py` 的内存演示数据不受数据库变动影响。
 
-### 2. 核心数据表结构 (`records` 账单表)
-以下为该应用核心账单记录表的设计，采用标准化的字段以支持前端的分类统计和自然语言查账：
+### 2. 核心数据表结构
+
+`transactions` 账单表（所有写入经 `repository.py` 落到此处，支持分类统计与自然语言查账）：
 
 | 字段名 | 数据类型 | 约束条件 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `id` | INTEGER | PRIMARY KEY AUTOINCREMENT | 账单唯一标识符 |
 | `amount` | REAL | NOT NULL | 消费金额 |
-| `category` | VARCHAR(50) | NOT NULL | 消费类别（如：餐饮、交通、购物等） |
-| `merchant` | VARCHAR(100) | NULL | 商户名称（OCR/LLM 识别提取） |
-| `description` | TEXT | NULL | 备注说明（如：和同事 AA） |
-| `record_date` | DATETIME | NOT NULL | 消费发生时间（默认当前时间） |
-| `created_at` | DATETIME | DEFAULT CURRENT_TIMESTAMP | 记录入库时间 |
+| `category` | TEXT | NOT NULL | 消费类别（统一类别体系，如餐饮、交通、购物等） |
+| `merchant` | TEXT | NULL | 商户名称（OCR / LLM 识别提取） |
+| `trans_time` | TEXT | NOT NULL | 消费发生时间（如 `2026-11-29 12:00`） |
+| `created_at` | TEXT | DEFAULT (datetime('now','localtime')) | 记录入库时间 |
+
+另有 `budgets` 表（`category`、`month_limit`）用于预算设定；NL2SQL 接口仅放行 `SELECT` 并拦截写操作关键字。
 
 
 ## 接入后端
 
-默认 `backend.py` 中的开关为 `False`，页面只读取本地演示数据，不发送网络请求。
+`run_all.py` 和 Docker 镜像已默认连通前后端。手动连接时，通过环境变量设置即可，无需改代码：
 
-需要接后端时，打开 [backend.py](backend.py)，替换文件开头的所有 `****`：
-
-```python
-USE_BACKEND_STATS = True
-USE_BACKEND_CHAT = True
-
-BASE_URL = "http://127.0.0.1:8000"
-STATS_PATH = "/api/stats"
-CHAT_PATH = "/api/chat"
+```bash
+export BACKEND_BASE_URL=http://127.0.0.1:8001
+export BACKEND_USE_STATS=1        # 分析台读取后端 /api/stats
+export BACKEND_USE_CHAT=1         # 对话读取后端 /llm/query
+export BACKEND_USE_OCR=1          # 启用小票 / 语音上传
+python app.py
 ```
 
-然后按你的实际接口修改三部分：
-
-1. **请求格式**：`build_stats_params()` 和 `build_chat_payload()`。
-2. **响应格式**：`parse_stats_response()` 和 `parse_chat_response()`。
-3. **鉴权头**：如需要，在 `HEADERS` 中配置 `Authorization` 等字段。
-
-默认请求约定：
+当前契约（已与 FastAPI 实际接口对齐）：
 
 ```text
-GET  {BASE_URL}{STATS_PATH}?period=month&date=2026-11-21
-POST {BASE_URL}{CHAT_PATH}
-Body: {"message": "..."}
+GET  {BASE_URL}/api/stats?period=month&anchor=2026-11-21
+POST {BASE_URL}/llm/query          Body: {"text": "..."}
+POST {BASE_URL}/ocr/recognize      multipart: file=<小票图片>
+POST {BASE_URL}/ocr/transcribe     multipart: file=<语音>
+POST {BASE_URL}/ocr/confirm        Body: {"item","money","category","date"}
 ```
 
-统计接口的返回字段说明写在 [backend.py](backend.py) 的 `parse_stats_response()` 注释中。接口可以返回数据对象本身，也可以返回 `{"data": {...}}`。聊天接口的回复字段支持 `reply`、`message`、`content`、`text`，或直接返回字符串。
+- 统计接口返回与 `demo_data.get_stats()` 相同的字段（`range_label`、`total`、`count`、`average`、`categories`、`trend_labels`、`trend`、`previous_trend`），前端可直接渲染三张图。
+- 聊天接口优先读 `answer` 字段；**未配置 Key 时 `/llm/query` 返回 `source=local-rule`**，用本地规则解析时间/类别，金额仍由本地计算，不调用 AI。
+- OCR/ASR 未配置 Key 时返回 `NO_KEY` 结构化错误，前端提示用户手工填写。
+- 三个开关都关闭时，页面为纯本地演示模式，聊天不自动回复。
 
-可以单独启用统计或聊天：
-
-```python
-USE_BACKEND_STATS = True
-USE_BACKEND_CHAT = False
-```
-
-- 统计开关打开：分析台通过后端获取数据。
-- 聊天开关打开：发送消息后请求后端并显示回复。
-- 两个开关都关闭：完全使用本地演示数据，聊天不自动回复。
-
-`BACKEND_BASE_URL`、接口路径和请求/响应格式都集中在 `backend.py` 中，不需要改 `app.py`。
+鉴权头在 `backend.py` 的 `HEADERS` 中配置；Base URL、接口路径与响应解析均集中在 `backend.py`，不需要改 `app.py`。详见 [API.md](fastapi_backend/API.md)。
 
 ### 数据库接口与扩展说明
 
-前端与数据库之间通过 FastAPI 的 RESTful 接口进行解耦交互。当你切换为真实后端时：
+前端与数据库之间通过 FastAPI 的 RESTful 接口解耦交互：
 
-1. **连接配置**：修改 `backend.py` 中的 `BASE_URL`，实际请求会发送至你的 FastAPI 服务。该服务端应当连接真实的 SQLite 数据库。
-2. **字段映射**：前端的统计图表（日/周/月统计）依赖于后端返回的 JSON 数据。需确保数据库中 `amount`、`category`、`record_date` 等字段的查询结果，能正确映射到 `backend.py` 中 `parse_stats_response()` 所解析的响应格式中。
-3. **数据迁移**：如果后续需要从 SQLite 迁移至 MySQL 或 PostgreSQL，只需修改后端（FastAPI）的数据库连接驱动和 ORM 配置，前端无需改动。接口请求与响应格式保持一致即可。
+1. **连接配置**：前端请求发往 FastAPI 服务（默认 `8001`），后端经 `repository.py` 连接 SQLite；`FINANCE_DB_PATH` 控制数据库位置。
+2. **字段映射**：统计图表依赖后端 `/api/stats` 返回的 JSON（字段见上），由 `backend.py` 的 `parse_stats_response()` 解析；数据库 `amount`/`category`/`trans_time` 字段在 `repository.py` 完成映射。
+3. **数据迁移**：如需迁移至 MySQL / PostgreSQL，只需替换 `repository.py` 的数据访问实现，前端接口契约保持不变。
 
 ## 文件说明
 
 ```text
 .
-├── app.py                              # NiceGUI 界面、导航、聊天、筛选和 ECharts 图表
-├── demo_data.py                        # 演示账目数据与统计计算
-├── backend.py                          # 后端地址、请求格式、响应解析模板
-├── schema.sql                          # [新增] 数据库建表语句
-├── requirements.txt                    # Python 依赖
-├── Dockerfile                          # Docker 镜像定义
-├── docker-compose.yml                  # Docker Compose 启动配置
-├── .dockerignore
-├── .gitignore
-├── .github/workflows/docker-publish.yml # 自动构建并发布 GHCR 镜像
+├── app.py                    # NiceGUI 界面、导航、聊天、上传确认框、ECharts 图表
+├── demo_data.py              # 内存演示账目与统计计算（前端默认数据源）
+├── backend.py                # 前后端适配层：开关、请求构造、响应解析、OCR 上传
+├── categories.py             # 统一类别体系与别名归一化（OCR/前端/后端共用）
+├── run_all.py                # 一键启动前后端双进程
+├── requirements.txt          # 全项目统一依赖清单
+├── Dockerfile                # 整合镜像（含 C++ 编译与双端口启动）
+├── docker-compose.yml        # Compose 部署与命名数据卷
+├── .dockerignore / .gitignore
+├── fastapi_backend/
+│   ├── main.py               # 全部 REST 接口、本地规则解析与计算
+│   ├── repository.py         # SQLite 持久化层（records ↔ transactions 表）
+│   ├── llm_service.py        # 通义千问结构化解析（需 DASHSCOPE_API_KEY）
+│   ├── category/validation/duplicate/response_service.py
+│   ├── API.md / openapi.json # 接口文档
+│   └── .env.example          # 密钥模板
+├── OCR/ocr.py                # 小票识别 / 语音转写模块（已挂到 HTTP 接口）
+├── database_manager.py       # SQLite 账本、NL2SQL 拦截、预算预警、C++ 聚合入口
+├── db_init.py                # 建表工具；默认空账本，--with-demo 才插入旧演示记录
+├── test_db.py / test_stats.py / statistics.cpp / setup.py
+├── expense_demo/demo_data/   # 早期 Streamlit 版静态演示素材 + 使用说明
 ├── README.md
-└── screenshots/
-    ├── final-chat.png
-    ├── final-analysis.png
-    ├── mobile-chat.png
-    └── mobile-analysis.png
+└── 项目文档.md                # 方案设计 / 问题与解决 / 未完成部分
 ```
 
 ## 界面行为
 
-- **对话**：默认只显示用户消息；开启 `USE_BACKEND_CHAT` 后会请求后端 `CHAT_PATH` 并显示回复。
+- **对话**：默认显示本地演示提示；开启 `BACKEND_USE_CHAT=1` 后请求 `/llm/query` 并显示答复（有 Key 走 AI，无 Key 走本地规则）。
+- **小票 / 语音录入**：上传后调用后端 OCR/ASR 接口，弹出可编辑草稿（项目、金额、类别、日期），确认后经 `/ocr/confirm` 写入 SQLite；命中重复可勾选「仍要保存」，无 Key 时给出明确提示。
 - **分析台**：
   - 在「日 / 周 / 月 / 年」之间切换统计粒度；
   - 使用日期选择器跳转，或通过左右按钮切换周期，点击「今天」回到当前周期；
   - 总支出、日均、笔数、主要分类随筛选更新；
   - 分类支出柱状图、支出结构环形图和消费趋势折线图同步刷新；
-  - 饼图标签同时展示分类名称和百分比。
+  - 饼图标签同时展示分类名称和百分比；开启后端统计时数据来自真实账本。
 
 ## 说明
 
-- 当前默认是本地演示模式，没有启动后端服务，也不会自动调用外部接口。
-- 所有本地账目为演示数据，刷新页面或重启应用后会重新生成。
+- 单独运行 `python app.py` 是本地演示模式，不启动后端、不调用外部接口；`run_all.py` / Docker 则默认连通整条链路。
+- 本地演示账目（`demo_data.py`）在内存生成，刷新页面或重启应用后会重新生成；真实录入写入 `finance.db`，不会覆盖。
 - NiceGUI 会在浏览器中渲染页面，ECharts 静态资源由 NiceGUI 本地提供，不依赖外部图表 CDN。
-- Docker 镜像包含 `backend.py`；如果在 Docker 中启用后端，请确保容器能访问对应的后端地址。
+- 配置 Key 后视觉/语音识别才可用；未配置时相关接口返回 `NO_KEY`，文字记账、统计与查账不受影响。
+- 完整方案设计、问题记录与未完成部分见 [项目文档.md](项目文档.md)。
+
+## 后续规划
+
+1. **多步查询**：针对跨时间段、多分类对比这类复合问题，把查询拆成多个步骤执行后再汇总结果。
+2. **自定义分类**：允许在界面增删改分类规则，记录个人常用分类，提升录入后的分类准确度。
+3. **拓展入口**：尝试接入微信小程序或即时通讯机器人，结合已有的语音转写能力，方便在消费现场快速记录。
+4. **本地模型**：如对隐私和成本有要求，调研小参数模型在本地解析账单文本的可行性，作为云端接口之外的备选方案。
