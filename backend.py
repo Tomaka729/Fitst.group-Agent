@@ -32,6 +32,7 @@ BASE_URL = os.getenv("BACKEND_BASE_URL", "http://127.0.0.1:8001")
 STATS_PATH = "/api/stats"
 CHAT_PATH = "/llm/query"
 ADD_TEXT_PATH = "/add/text"
+RECORDS_PATH = "/records"
 OCR_IMAGE_PATH = "/ocr/recognize"
 OCR_AUDIO_PATH = "/ocr/transcribe"
 OCR_CONFIRM_PATH = "/ocr/confirm"
@@ -249,6 +250,81 @@ async def add_text(message: str) -> dict[str, Any]:
         raise BackendError(_http_error_message(exc, "记账请求失败")) from exc
     except httpx.HTTPError as exc:
         raise BackendError(f"记账接口请求失败：{exc}") from exc
+
+
+async def list_records() -> list[dict[str, Any]]:
+    if not USE_BACKEND_CHAT:
+        raise BackendError("账单后端尚未启用")
+    try:
+        async with httpx.AsyncClient(
+            timeout=REQUEST_TIMEOUT,
+            headers=HEADERS or None,
+        ) as client:
+            response = await client.get(_endpoint(RECORDS_PATH))
+            response.raise_for_status()
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise BackendError("账单接口没有返回有效 JSON") from exc
+            records = payload.get("records") if isinstance(payload, dict) else payload
+            if not isinstance(records, list):
+                raise BackendError("账单接口返回格式不正确")
+            return [record for record in records if isinstance(record, dict)]
+    except BackendError:
+        raise
+    except httpx.HTTPStatusError as exc:
+        raise BackendError(_http_error_message(exc, "获取账单失败")) from exc
+    except httpx.HTTPError as exc:
+        raise BackendError(f"获取账单失败：{exc}") from exc
+
+
+async def update_record(record_id: int, item: str, money: float) -> dict[str, Any]:
+    if not USE_BACKEND_CHAT:
+        raise BackendError("账单后端尚未启用")
+    try:
+        async with httpx.AsyncClient(
+            timeout=REQUEST_TIMEOUT,
+            headers=HEADERS or None,
+        ) as client:
+            response = await client.put(
+                _endpoint(f"{RECORDS_PATH}/{int(record_id)}"),
+                json={"item": item, "money": money},
+            )
+            response.raise_for_status()
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise BackendError("修改账单接口没有返回有效 JSON") from exc
+            if not isinstance(payload, dict):
+                raise BackendError("修改账单接口返回格式不正确")
+            return payload
+    except BackendError:
+        raise
+    except httpx.HTTPStatusError as exc:
+        raise BackendError(_http_error_message(exc, "修改账单失败")) from exc
+    except httpx.HTTPError as exc:
+        raise BackendError(f"修改账单失败：{exc}") from exc
+
+
+async def delete_record(record_id: int) -> bool:
+    if not USE_BACKEND_CHAT:
+        raise BackendError("账单后端尚未启用")
+    try:
+        async with httpx.AsyncClient(
+            timeout=REQUEST_TIMEOUT,
+            headers=HEADERS or None,
+        ) as client:
+            response = await client.delete(
+                _endpoint(f"{RECORDS_PATH}/{int(record_id)}"),
+            )
+            response.raise_for_status()
+            return True
+    except BackendError:
+        raise
+    except httpx.HTTPStatusError as exc:
+        raise BackendError(_http_error_message(exc, "删除账单失败")) from exc
+    except httpx.HTTPError as exc:
+        raise BackendError(f"删除账单失败：{exc}") from exc
 
 
 # ---------------------------------------------------------------------------

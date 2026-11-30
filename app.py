@@ -265,6 +265,7 @@ def workbench() -> None:
                 for key, label, icon in (
                     ("chat", "对话", "chat_bubble_outline"),
                     ("analysis", "分析台", "bar_chart"),
+                    ("records", "账单管理", "receipt_long"),
                 ):
                     button = ui.button(
                         label,
@@ -287,6 +288,8 @@ def workbench() -> None:
                 )
                 analysis_page = ui.column().style("width: 100%; gap: 1rem;")
                 analysis_page.set_visibility(False)
+                records_page = ui.column().style("width: 100%; gap: 1rem;")
+                records_page.set_visibility(False)
 
     # Conversation --------------------------------------------------------
     with chat_page:
@@ -682,11 +685,224 @@ def workbench() -> None:
         if backend.USE_BACKEND_STATS:
             ui.timer(0.2, refresh, once=True)
 
+    # Records management --------------------------------------------------
+    with records_page:
+        page_title("账单管理")
+        with ui.row().style(
+            "width: 100%; align-items: center; gap: .75rem; flex-wrap: wrap;"
+        ):
+            records_status = ui.label("进入页面后读取账单").style(
+                f"font-size: .76rem; color: {MUTED};"
+            )
+            refresh_records_button = ui.button("刷新", icon="refresh").props(
+                "flat no-caps"
+            ).style("margin-left: auto;")
+        with ui.card().tight().style(
+            card_style("width: 100%; padding: .35rem 1.25rem;")
+        ):
+            records_container = ui.column().style("width: 100%; gap: 0;")
+
+    with ui.dialog() as edit_dialog, ui.card().style(
+        f"width: min(430px, 92vw); padding: 1.25rem; background: {SURFACE};"
+    ):
+        ui.label("修改账单").style(
+            f"font-size: 1.1rem; font-weight: 600; color: {INK}; margin-bottom: .35rem;"
+        )
+        edit_meta = ui.label("").style(f"font-size: .74rem; color: {MUTED};")
+        edit_item = ui.input("项目").props("outlined dense")
+        edit_amount = ui.number("金额", min=0.01, precision=2, step=0.01).props(
+            "outlined dense"
+        )
+        ui.label("日期和类别由后端保留，不能在这里修改").style(
+            f"font-size: .72rem; color: {MUTED};"
+        )
+        with ui.row().style(
+            "width: 100%; justify-content: flex-end; gap: .5rem; margin-top: .5rem;"
+        ):
+            ui.button("取消", on_click=edit_dialog.close).props("flat no-caps")
+            edit_save_button = ui.button("保存").props(
+                "unelevated no-caps color=primary"
+            )
+
+    with ui.dialog() as delete_dialog, ui.card().style(
+        f"width: min(430px, 92vw); padding: 1.25rem; background: {SURFACE};"
+    ):
+        ui.label("删除账单").style(
+            f"font-size: 1.1rem; font-weight: 600; color: {INK}; margin-bottom: .35rem;"
+        )
+        delete_text = ui.label("").style(
+            f"font-size: .85rem; color: {INK}; line-height: 1.7;"
+        )
+        with ui.row().style(
+            "width: 100%; justify-content: flex-end; gap: .5rem; margin-top: .5rem;"
+        ):
+            ui.button("取消", on_click=delete_dialog.close).props("flat no-caps")
+            delete_confirm_button = ui.button("删除").props(
+                "unelevated no-caps color=negative"
+            )
+
+    records_state: dict[str, Any] = {"items": []}
+    edit_target: dict[str, Any] = {}
+    delete_target: dict[str, Any] = {}
+
+    def record_amount(record: dict[str, Any]) -> float:
+        try:
+            return float(record.get("money") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def open_edit(record: dict[str, Any]) -> None:
+        edit_target.clear()
+        edit_target["record"] = record
+        item = str(record.get("item") or "消费")
+        date_text = str(record.get("date") or "")
+        category = str(record.get("category") or "其他")
+        edit_meta.text = " · ".join(part for part in (date_text, category) if part)
+        edit_item.value = item
+        edit_amount.value = record_amount(record)
+        edit_dialog.open()
+
+    async def save_edit(_event: Any = None) -> None:
+        record = edit_target.get("record")
+        if not isinstance(record, dict):
+            return
+        item = str(edit_item.value or "").strip()
+        if not item:
+            ui.notify("项目不能为空", type="negative")
+            return
+        try:
+            amount = float(edit_amount.value or 0)
+            if amount <= 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            ui.notify("金额必须大于 0", type="negative")
+            return
+        try:
+            await backend.update_record(int(record["id"]), item, amount)
+        except Exception as exc:
+            ui.notify(f"修改失败：{exc}", type="negative")
+            return
+        edit_dialog.close()
+        ui.notify("账单已更新", type="positive")
+        await load_records()
+        if backend.USE_BACKEND_STATS:
+            ui.timer(0.1, refresh, once=True)
+
+    def open_delete(record: dict[str, Any]) -> None:
+        delete_target.clear()
+        delete_target["record"] = record
+        item = str(record.get("item") or "消费")
+        delete_text.text = (
+            f"确定删除「{item}」 {money(record_amount(record))} 吗？此操作不可撤销。"
+        )
+        delete_dialog.open()
+
+    async def confirm_delete(_event: Any = None) -> None:
+        record = delete_target.get("record")
+        if not isinstance(record, dict):
+            return
+        try:
+            await backend.delete_record(int(record["id"]))
+        except Exception as exc:
+            ui.notify(f"删除失败：{exc}", type="negative")
+            return
+        delete_dialog.close()
+        ui.notify("账单已删除", type="positive")
+        await load_records()
+        if backend.USE_BACKEND_STATS:
+            ui.timer(0.1, refresh, once=True)
+
+    def render_records(items: list[dict[str, Any]]) -> None:
+        records_container.clear()
+        if not items:
+            with records_container:
+                ui.label("暂无账单，先在对话页记一笔。").style(
+                    f"padding: 1.5rem 0; font-size: .85rem; color: {MUTED};"
+                )
+            return
+        for record in items:
+            item = str(record.get("item") or "消费")
+            category = str(record.get("category") or "其他")
+            date_text = str(record.get("date") or "")
+            meta = " · ".join(part for part in (date_text, category) if part)
+            with records_container:
+                with ui.row().style(
+                    "width: 100%; align-items: center; gap: .6rem; "
+                    "padding: .65rem 0; border-bottom: 1px solid #eee8de; flex-wrap: nowrap;"
+                ):
+                    with ui.column().style(
+                        "flex: 1; min-width: 0; gap: .12rem;"
+                    ):
+                        ui.label(item).style(
+                            "font-size: .9rem; font-weight: 500; color: "
+                            f"{INK}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+                        )
+                        ui.label(meta).style(
+                            f"font-size: .72rem; color: {MUTED};"
+                        )
+                    ui.label(money(record_amount(record))).style(
+                        f"font-size: .9rem; font-weight: 600; color: {INK}; "
+                        "white-space: nowrap;"
+                    )
+                    with ui.row().style("gap: .05rem; flex: none;"):
+                        ui.button(
+                            icon="edit",
+                            on_click=lambda _=None, rec=record: open_edit(rec),
+                        ).props("flat round dense").tooltip("编辑")
+                        ui.button(
+                            icon="delete_outline",
+                            on_click=lambda _=None, rec=record: open_delete(rec),
+                        ).props("flat round dense color=negative").tooltip("删除")
+
+    async def load_records(_event: Any = None) -> None:
+        records_status.text = "正在读取账单…"
+        records_container.clear()
+        with records_container:
+            ui.label("正在读取…").style(
+                f"padding: 1.5rem 0; font-size: .85rem; color: {MUTED};"
+            )
+        if not backend.USE_BACKEND_CHAT:
+            records_status.text = "后端未启用"
+            records_container.clear()
+            with records_container:
+                ui.label("当前是本地演示模式，账单管理需要启动 FastAPI 后端。").style(
+                    f"padding: 1.5rem 0; font-size: .85rem; color: {MUTED};"
+                )
+            return
+        try:
+            items = await backend.list_records()
+        except Exception as exc:
+            records_status.text = "读取失败"
+            records_container.clear()
+            with records_container:
+                ui.label(f"读取账单失败：{exc}").style(
+                    f"padding: 1.5rem 0; font-size: .85rem; color: #9c5845;"
+                )
+            ui.notify(f"读取账单失败：{exc}", type="negative")
+            return
+        items.sort(
+            key=lambda record: (
+                str(record.get("date") or ""),
+                str(record.get("time") or ""),
+                int(record.get("id") or 0),
+            ),
+            reverse=True,
+        )
+        records_state["items"] = items
+        total = sum(record_amount(record) for record in items)
+        records_status.text = f"共 {len(items)} 笔 · 合计 {money(total)}"
+        render_records(items)
+
+    refresh_records_button.on("click", load_records)
+    edit_save_button.on("click", save_edit)
+    delete_confirm_button.on("click", confirm_delete)
+
     # Page switching ------------------------------------------------------
     def show_page(page: str) -> None:
         state["page"] = page
         chat_page.set_visibility(page == "chat")
         analysis_page.set_visibility(page == "analysis")
+        records_page.set_visibility(page == "records")
         for key, button in nav_buttons.items():
             active = key == page
             button.style(
@@ -697,6 +913,8 @@ def workbench() -> None:
                     else "background: transparent; opacity: .62;"
                 )
             )
+        if page == "records":
+            ui.timer(0.05, load_records, once=True)
 
     show_page("chat")
 
