@@ -301,15 +301,27 @@ def workbench() -> None:
             message_area = ui.column().style(
                 "flex: 1; min-height: 0; overflow-y: auto; width: 100%; padding: 1.35rem; gap: .75rem;"
             )
-            with ui.row().style(
-                f"width: 100%; gap: .5rem; padding: .75rem; border-top: 1px solid {LINE};"
+            with ui.column().style(
+                f"width: 100%; gap: .5rem; padding: .65rem .75rem .75rem; "
+                f"border-top: 1px solid {LINE};"
             ):
-                chat_input = (
-                    ui.input(placeholder="输入消息…")
-                    .props("outlined dense")
-                    .style("flex: 1;")
-                )
-                send_button = ui.button(icon="send").props("round unelevated color=primary")
+                with ui.row().style(
+                    "width: 100%; align-items: center; gap: .6rem; flex-wrap: wrap;"
+                ):
+                    chat_mode = ui.toggle(
+                        {"record": "记账", "query": "查账"},
+                        value="record",
+                    ).props("dense no-caps unelevated")
+                    chat_hint = ui.label("输入账单，如：今天午饭 25").style(
+                        f"font-size: .72rem; color: {MUTED};"
+                    )
+                with ui.row().style("width: 100%; gap: .5rem;"):
+                    chat_input = (
+                        ui.input(placeholder="输入内容…")
+                        .props("outlined dense")
+                        .style("flex: 1;")
+                    )
+                    send_button = ui.button(icon="send").props("round unelevated color=primary")
 
         with ui.row().style(
             f"width: 100%; gap: .6rem; padding: 0 .75rem .8rem; align-items: center; "
@@ -431,6 +443,14 @@ def workbench() -> None:
 
     chat_busy = False
 
+    def change_chat_mode(event: Any) -> None:
+        if str(event.value) == "record":
+            chat_hint.text = "输入账单，如：今天午饭 25"
+        else:
+            chat_hint.text = "输入问题，如：这个月花了多少"
+
+    chat_mode.on_value_change(change_chat_mode)
+
     async def send_message(_event: Any = None) -> None:
         nonlocal chat_busy
         if chat_busy:
@@ -438,12 +458,13 @@ def workbench() -> None:
         text = (chat_input.value or "").strip()
         if not text:
             return
+        mode = str(chat_mode.value)
         append_chat_bubble(text, sent=True)
         chat_input.value = ""
         chat_input.run_method("focus")
         if not backend.USE_BACKEND_CHAT:
             append_chat_bubble(
-                "当前是本地演示模式，未启用后端问答。"
+                "当前是本地演示模式，未启用后端。"
                 "如需真实记账/查账，请先启动 FastAPI 后端并设置环境变量 BACKEND_USE_CHAT=1。",
                 sent=False,
             )
@@ -452,11 +473,27 @@ def workbench() -> None:
         chat_busy = True
         send_button.set_enabled(False)
         try:
-            reply = await backend.send_chat(text)
-            append_chat_bubble(reply, sent=False)
+            if mode == "record":
+                result = await backend.add_text(text)
+                record = result.get("record") if isinstance(result.get("record"), dict) else {}
+                item = str(record.get("item") or text)
+                amount = record.get("money")
+                category = record.get("category")
+                detail = f"已记账：{item}"
+                if isinstance(amount, (int, float)):
+                    detail += f" ¥{amount:.2f}"
+                if category:
+                    detail += f" · {category}"
+                append_chat_bubble(detail, sent=False)
+                if backend.USE_BACKEND_STATS:
+                    ui.timer(0.1, refresh, once=True)
+            else:
+                reply = await backend.send_chat(text)
+                append_chat_bubble(reply, sent=False)
         except Exception as exc:
-            append_chat_bubble(f"后端请求失败：{exc}", sent=False, error=True)
-            ui.notify(f"聊天后端请求失败：{exc}", type="negative")
+            action = "记账" if mode == "record" else "查账"
+            append_chat_bubble(f"{action}失败：{exc}", sent=False, error=True)
+            ui.notify(f"{action}请求失败：{exc}", type="negative")
         finally:
             chat_busy = False
             send_button.set_enabled(True)

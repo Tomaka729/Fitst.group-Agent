@@ -31,6 +31,7 @@ USE_BACKEND_OCR = os.getenv("BACKEND_USE_OCR", "0").strip().lower() in ("1", "tr
 BASE_URL = os.getenv("BACKEND_BASE_URL", "http://127.0.0.1:8001")
 STATS_PATH = "/api/stats"
 CHAT_PATH = "/llm/query"
+ADD_TEXT_PATH = "/add/text"
 OCR_IMAGE_PATH = "/ocr/recognize"
 OCR_AUDIO_PATH = "/ocr/transcribe"
 OCR_CONFIRM_PATH = "/ocr/confirm"
@@ -217,6 +218,37 @@ async def send_chat(message: str) -> str:
         raise
     except httpx.HTTPError as exc:
         raise BackendError(f"聊天接口请求失败：{exc}") from exc
+
+
+async def add_text(message: str) -> dict[str, Any]:
+    """Create a ledger entry from a natural-language expense sentence."""
+    if not USE_BACKEND_CHAT:
+        raise BackendError("后端尚未启用")
+    try:
+        async with httpx.AsyncClient(
+            timeout=REQUEST_TIMEOUT,
+            headers=HEADERS or None,
+        ) as client:
+            response = await client.post(
+                _endpoint(ADD_TEXT_PATH),
+                json={"text": message},
+            )
+            response.raise_for_status()
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise BackendError("记账接口没有返回有效 JSON") from exc
+            if not isinstance(payload, dict):
+                raise BackendError("记账接口返回格式不正确")
+            if payload.get("success") is False:
+                raise BackendError(str(payload.get("message") or "记账失败"))
+            return payload
+    except BackendError:
+        raise
+    except httpx.HTTPStatusError as exc:
+        raise BackendError(_http_error_message(exc, "记账请求失败")) from exc
+    except httpx.HTTPError as exc:
+        raise BackendError(f"记账接口请求失败：{exc}") from exc
 
 
 # ---------------------------------------------------------------------------
